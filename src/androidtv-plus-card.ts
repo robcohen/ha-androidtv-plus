@@ -18,6 +18,7 @@ import './components/repeat-button';
 import './components/keyboard';
 import './components/app-grid';
 import { appMatches } from './app-match';
+import { shouldRequestRecover } from './recover';
 
 console.info(
   `%c ${CARD_TAG} %c ${CARD_VERSION} `,
@@ -41,6 +42,13 @@ export class AndroidTVPlusCard extends LitElement implements LovelaceCard {
 
   private progressTimer?: number;
 
+  /** When the remote entity last went unavailable (for the recover grace period). */
+  private offlineSince?: number;
+  /** When we last asked the companion to search for the TV. */
+  private recoverRequestedAt?: number;
+  /** True while a `androidtv_ime.recover_host` call is in flight. */
+  private recoverPending = false;
+
   constructor() {
     super();
     // Listen on the host so events from the drawers (which render outside the
@@ -60,6 +68,50 @@ export class AndroidTVPlusCard extends LitElement implements LovelaceCard {
     } else if (!this.hasProgress && this.progressTimer !== undefined) {
       window.clearInterval(this.progressTimer);
       this.progressTimer = undefined;
+    }
+
+    // Track how long the remote has been gone so a moved TV can be found
+    // again without waiting for the integration's 10-minute retry loop.
+    if (this.offline) {
+      this.offlineSince ??= Date.now();
+    } else {
+      this.offlineSince = undefined;
+    }
+    this.maybeRequestRecover();
+  }
+
+  /** True when the `androidtv_ime` companion can search the LAN for the TV. */
+  private get hasRecoverService(): boolean {
+    const services = this.hass?.services as
+      | Record<string, Record<string, unknown> | undefined>
+      | undefined;
+    return !!services?.androidtv_ime?.recover_host;
+  }
+
+  /** Ask the companion to find the TV at its current IP and repair the entry. */
+  private requestRecover(): void {
+    if (!this.hasRecoverService || this.recoverPending) return;
+    this.recoverRequestedAt = Date.now();
+    this.recoverPending = true;
+    this.hass
+      .callService('androidtv_ime', 'recover_host', {})
+      .catch((err) => console.warn('[androidtv-plus] recover_host failed', err))
+      .finally(() => {
+        this.recoverPending = false;
+      });
+  }
+
+  private maybeRequestRecover(): void {
+    if (
+      shouldRequestRecover(
+        this.offline,
+        this.hasRecoverService,
+        Date.now(),
+        this.offlineSince,
+        this.recoverRequestedAt,
+      )
+    ) {
+      this.requestRecover();
     }
   }
 
@@ -424,6 +476,7 @@ export class AndroidTVPlusCard extends LitElement implements LovelaceCard {
 
   private get statusText(): string {
     if (this.statusKind === 'offline') {
+      if (this.recoverPending) return 'Searching for the TV…';
       // The media player often still reports the TV as on while the remote
       // entity is briefly unavailable — that's a reconnect, not a hard failure.
       return this.mediaState?.state === 'on' ? 'Reconnecting…' : 'Unavailable';
@@ -556,6 +609,16 @@ export class AndroidTVPlusCard extends LitElement implements LovelaceCard {
                 <div class="status ${this.statusKind}" title=${this.statusTitle}>
                   <span class="dot"></span>
                   <span>${this.statusText}</span>
+                  ${this.offline && this.hasRecoverService
+                    ? html`<button
+                        class="recover"
+                        aria-label="Search for the TV"
+                        title="Search the network for the TV"
+                        @click=${() => this.requestRecover()}
+                      >
+                        <ha-icon icon="mdi:lan-connect"></ha-icon>
+                      </button>`
+                    : nothing}
                 </div>
               </div>
             </div>
@@ -921,6 +984,25 @@ export class AndroidTVPlusCard extends LitElement implements LovelaceCard {
     .status.offline .dot {
       background: var(--error-color, #db4437);
       box-shadow: 0 0 0 3px color-mix(in srgb, var(--error-color, #db4437) 18%, transparent);
+    }
+    .status .recover {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent);
+      color: var(--error-color, #db4437);
+      cursor: pointer;
+    }
+    .status .recover:hover {
+      background: color-mix(in srgb, var(--error-color, #db4437) 26%, transparent);
+    }
+    .status .recover ha-icon {
+      --mdc-icon-size: 14px;
     }
     .nowplaying {
       display: flex;

@@ -1,4 +1,4 @@
-export const CARD_VERSION = '0.2.1';
+export const CARD_VERSION = '0.2.2';
 export const CARD_TAG = 'androidtv-plus-card';
 export const EDITOR_TAG = 'androidtv-plus-card-editor';
 
